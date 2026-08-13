@@ -24,9 +24,11 @@ class NudgeReceiver : BroadcastReceiver() {
         CoroutineScope(Dispatchers.IO).launch {
             val name = prefs.name.first()
             val habitsStr = prefs.habits.first()
+            val sleepTime = prefs.sleepTime.first()
             val habits = habitsStr.split(",").filter { it.isNotBlank() }
             val message = getAIMessage(name, habits)
             showNotification(context, message)
+            scheduleNudge(context, sleepTime)
         }
     }
 
