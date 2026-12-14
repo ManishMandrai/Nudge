@@ -148,7 +148,26 @@ class MainActivity : ComponentActivity() {
                                 }
                             )
 
-                            "settings" -> Text("Settings coming soon")
+                            "settings" -> SettingsScreen(
+                                name = name,
+                                sleepTime = sleepTime,
+                                habits = habits,
+                                onSave = { n, s, h ->
+                                    lifecycleScope.launch {
+                                        prefs.save(n, s, h.joinToString(","))
+                                        name = n
+                                        sleepTime = s
+                                        habits = h
+                                        scheduleNudge(this@MainActivity, s)
+                                        screen = "home"
+                                        currentTab = "home"
+                                    }
+                                },
+                                onBack = {
+                                    screen = "home"
+                                    currentTab = "home"
+                                }
+                            )
                         }
                     }
                 }

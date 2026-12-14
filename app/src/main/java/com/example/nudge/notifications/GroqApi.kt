@@ -14,14 +14,17 @@ suspend fun getAIMessage(name: String, habits: List<String>): String {
             val connection = url.openConnection() as HttpURLConnection
             connection.requestMethod = "POST"
             connection.setRequestProperty("Content-Type", "application/json")
-            connection.setRequestProperty("Authorization", "Bearer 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")
+            connection.setRequestProperty("Authorization", "Bearer your_actual_api_key_here")
             connection.doOutput = true
             connection.connectTimeout = 10000
             connection.readTimeout = 10000
 
             val body = JSONObject().apply {
-                put("model", "llama-3.1-8b-instant")
-                put("max_tokens", 60)
+                put("model", "openai/gpt-oss-20b")
+                put("max_tokens", 300)
+                put("reasoning_effort", "low")
+//                put("model", "llama-3.1-8b-instant")
+//                put("max_tokens", 60)
                 put("messages", JSONArray().apply {
                     put(JSONObject().apply {
                         put("role", "system")
