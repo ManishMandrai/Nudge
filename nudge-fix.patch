@@ -1,0 +1,337 @@
+diff --git a/app/build.gradle.kts b/app/build.gradle.kts
+index 7a427be..cc9a487 100644
+--- a/app/build.gradle.kts
++++ b/app/build.gradle.kts
+@@ -1,8 +1,15 @@
++import java.util.Properties
++
+ plugins {
+     alias(libs.plugins.android.application)
+     alias(libs.plugins.kotlin.compose)
+     alias(libs.plugins.legacy.kapt)
+ }
++val localProps = Properties().apply {
++    val file = rootProject.file("local.properties")
++    if (file.exists()) file.inputStream().use { load(it) }
++}
++
+ android {
+     namespace = "com.example.nudge"
+     compileSdk {
+@@ -18,6 +25,9 @@ android {
+         versionCode = 1
+         versionName = "1.0"
+ 
++        buildConfigField("String", "NUDGE_URL", "\"${localProps.getProperty("NUDGE_URL", "")}\"")
++        buildConfigField("String", "NUDGE_TOKEN", "\"${localProps.getProperty("NUDGE_TOKEN", "")}\"")
++
+         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+     }
+ 
+@@ -36,6 +46,7 @@ android {
+     }
+     buildFeatures {
+         compose = true
++        buildConfig = true
+     }
+ }
+ 
+diff --git a/app/src/main/AndroidManifest.xml b/app/src/main/AndroidManifest.xml
+index 008efe4..3c0f511 100644
+--- a/app/src/main/AndroidManifest.xml
++++ b/app/src/main/AndroidManifest.xml
+@@ -26,7 +26,7 @@
+ 
+         <receiver
+             android:name=".notifications.NudgeReceiver"
+-            android:exported="true"/>
++            android:exported="false"/>
+ 
+         <receiver
+             android:name=".notifications.BootReceiver"
+diff --git a/app/src/main/java/com/example/nudge/notifications/GroqApi.kt b/app/src/main/java/com/example/nudge/notifications/GroqApi.kt
+deleted file mode 100644
+index afded43..0000000
+--- a/app/src/main/java/com/example/nudge/notifications/GroqApi.kt
++++ /dev/null
+@@ -1,71 +0,0 @@
+-package com.example.nudge.notifications
+-
+-import kotlinx.coroutines.Dispatchers
+-import kotlinx.coroutines.withContext
+-import org.json.JSONArray
+-import org.json.JSONObject
+-import java.net.HttpURLConnection
+-import java.net.URL
+-
+-suspend fun getAIMessage(name: String, habits: List<String>): String {
+-    return withContext(Dispatchers.IO) {
+-        try {
+-            val url = URL("https://api.groq.com/openai/v1/chat/completions")
+-            val connection = url.openConnection() as HttpURLConnection
+-            connection.requestMethod = "POST"
+-            connection.setRequestProperty("Content-Type", "application/json")
+-            connection.setRequestProperty("Authorization", "Bearer your_actual_api_key_here")
+-            connection.doOutput = true
+-            connection.connectTimeout = 10000
+-            connection.readTimeout = 10000
+-
+-            val body = JSONObject().apply {
+-                put("model", "openai/gpt-oss-20b")
+-                put("max_tokens", 300)
+-                put("reasoning_effort", "low")
+-//                put("model", "llama-3.1-8b-instant")
+-//                put("max_tokens", 60)
+-                put("messages", JSONArray().apply {
+-                    put(JSONObject().apply {
+-                        put("role", "system")
+-                        put("content", """You are $name's inner voice — their future self who already achieved their goals. 
+-                            You send one short evening nudge. Rotate between these styles randomly:
+-                            - Motivational kick ("You're closer than you think, don't stop now.")
+-                            - Caring check-in ("Hey, how are you holding up today?")
+-                            - Playful tease ("Still going? Good. Don't make me come find you.")
+-                            - Honest truth ("Small steps today = big wins tomorrow.")
+-                            - Hype ("You're literally building the best version of yourself.")
+-                            - Gentle reminder ("Your future self is watching. Make them proud.")
+-                            Rules: Max 12 words. No emojis. No hashtags. No habits list. Sound human, not robotic. First person feel.""")
+-                                                })
+-                    put(JSONObject().apply {
+-                        put("role", "user")
+-                        put("content", "Send tonight's nudge to $name.")
+-                    })
+-                })
+-            }
+-
+-            connection.outputStream.write(body.toString().toByteArray())
+-
+-            val responseCode = connection.responseCode
+-            android.util.Log.d("GroqApi", "Response code: $responseCode")
+-
+-            if (responseCode == 200) {
+-                val response = connection.inputStream.bufferedReader().readText()
+-                android.util.Log.d("GroqApi", "Response: $response")
+-                val json = JSONObject(response)
+-                json.getJSONArray("choices")
+-                    .getJSONObject(0)
+-                    .getJSONObject("message")
+-                    .getString("content")
+-            } else {
+-                val error = connection.errorStream?.bufferedReader()?.readText()
+-                android.util.Log.e("GroqApi", "Error response: $error")
+-                "Hey $name, time to check in on your habits before sleep!"
+-            }
+-        } catch (e: Exception) {
+-            android.util.Log.e("GroqApi", "Exception: ${e.message}", e)
+-            "Hey $name, time to check in on your habits before sleep!"
+-        }
+-    }
+-}
+\ No newline at end of file
+diff --git a/app/src/main/java/com/example/nudge/notifications/NudgeMessage.kt b/app/src/main/java/com/example/nudge/notifications/NudgeMessage.kt
+new file mode 100644
+index 0000000..e71134a
+--- /dev/null
++++ b/app/src/main/java/com/example/nudge/notifications/NudgeMessage.kt
+@@ -0,0 +1,101 @@
++package com.example.nudge.notifications
++
++import android.content.Context
++import android.util.Log
++import com.example.nudge.BuildConfig
++import com.example.nudge.data.NudgeDatabase
++import com.example.nudge.data.UserPreferences
++import kotlinx.coroutines.Dispatchers
++import kotlinx.coroutines.flow.first
++import kotlinx.coroutines.withContext
++import org.json.JSONArray
++import org.json.JSONObject
++import java.net.HttpURLConnection
++import java.net.URL
++import java.time.LocalDate
++
++private const val TAG = "NudgeMessage"
++private const val HISTORY_SIZE = 15
++
++private val BACKUP_LINES = listOf(
++    "One small win before bed. Which one is it?",
++    "You showed up yesterday in your head. Show up tonight.",
++    "Still awake? Good. Finish one thing.",
++    "Tomorrow you will thank you for tonight.",
++    "No pressure. Just check in honestly.",
++    "Your pillow can wait two minutes.",
++    "Small steps count. Even the sleepy ones.",
++    "Did you do it, or just think about it?",
++    "I made it because you kept going. Keep going.",
++    "A quick check-in beats a perfect plan.",
++    "Close the day on your terms.",
++    "Skipping again? I saw that.",
++    "Be proud of one thing before you sleep.",
++    "Rough day? Do the smallest version.",
++    "Consistency looks boring until it works.",
++    "Two minutes now, lighter morning tomorrow.",
++    "You already know which habit you're avoiding.",
++    "Tonight is a good night to not quit.",
++    "Mark it done. Then rest properly.",
++    "Progress is quiet. Keep stacking it.",
++    "Your streak misses you. Say hello.",
++    "One tick. That's all I'm asking.",
++    "Future you is watching. Kindly, mostly.",
++    "End the day better than it started.",
++    "Half done still beats not started."
++)
++
++suspend fun buildNudgeMessage(context: Context): String = withContext(Dispatchers.IO) {
++    val store = context.getSharedPreferences("nudge_history", Context.MODE_PRIVATE)
++    val recent = JSONArray(store.getString("recent", "[]"))
++    val used = (0 until recent.length()).map { recent.getString(it) }
++
++    val ai = try {
++        fetchAiLine(context, used)
++    } catch (e: Exception) {
++        Log.e(TAG, "AI request failed", e)
++        null
++    }
++
++    val message = ai?.takeIf { it.isNotBlank() && it !in used }
++        ?: BACKUP_LINES.filter { it !in used }.random()
++    Log.d(TAG, if (message == ai) "source=ai" else "source=backup")
++
++    val updated = JSONArray((used + message).takeLast(HISTORY_SIZE))
++    store.edit().putString("recent", updated.toString()).apply()
++    message
++}
++
++private suspend fun fetchAiLine(context: Context, used: List<String>): String? {
++    val prefs = UserPreferences(context)
++    val habits = prefs.habits.first().split(",").filter { it.isNotBlank() }
++    val today = NudgeDatabase.get(context).checkInDao().getByDate(LocalDate.now().toString())
++    val done = today?.let { JSONArray(it.done) } ?: JSONArray()
++
++    val body = JSONObject()
++        .put("name", prefs.name.first())
++        .put("habits", JSONArray(habits))
++        .put("done", done)
++        .put("recent", JSONArray(used))
++
++    val connection = URL(BuildConfig.NUDGE_URL).openConnection() as HttpURLConnection
++    try {
++        connection.requestMethod = "POST"
++        connection.connectTimeout = 3000
++        connection.readTimeout = 5000
++        connection.doOutput = true
++        connection.setRequestProperty("Content-Type", "application/json")
++        connection.setRequestProperty("x-app-token", BuildConfig.NUDGE_TOKEN)
++        connection.outputStream.use { it.write(body.toString().toByteArray()) }
++
++        if (connection.responseCode != 200) {
++            val error = connection.errorStream?.bufferedReader()?.readText()
++            Log.e(TAG, "HTTP ${connection.responseCode}: $error")
++            return null
++        }
++        val text = connection.inputStream.bufferedReader().readText()
++        return JSONObject(text).getString("message").trim()
++    } finally {
++        connection.disconnect()
++    }
++}
+diff --git a/app/src/main/java/com/example/nudge/notifications/NudgeNotification.kt b/app/src/main/java/com/example/nudge/notifications/NudgeNotification.kt
+index 1bc86d7..01760c8 100644
+--- a/app/src/main/java/com/example/nudge/notifications/NudgeNotification.kt
++++ b/app/src/main/java/com/example/nudge/notifications/NudgeNotification.kt
+@@ -8,6 +8,7 @@ import android.content.BroadcastReceiver
+ import android.content.Context
+ import android.content.Intent
+ import android.os.Build
++import android.util.Log
+ import androidx.core.app.NotificationCompat
+ import com.example.nudge.MainActivity
+ import com.example.nudge.data.UserPreferences
+@@ -20,15 +21,17 @@ import java.util.Calendar
+ 
+ class NudgeReceiver : BroadcastReceiver() {
+     override fun onReceive(context: Context, intent: Intent) {
+-        val prefs = UserPreferences(context)
++        val pending = goAsync()
+         CoroutineScope(Dispatchers.IO).launch {
+-            val name = prefs.name.first()
+-            val habitsStr = prefs.habits.first()
+-            val sleepTime = prefs.sleepTime.first()
+-            val habits = habitsStr.split(",").filter { it.isNotBlank() }
+-            val message = getAIMessage(name, habits)
+-            showNotification(context, message)
+-            scheduleNudge(context, sleepTime)
++            try {
++                // Schedule tomorrow first, so a failure below never breaks the chain
++                scheduleNudge(context, UserPreferences(context).sleepTime.first())
++                showNotification(context, buildNudgeMessage(context))
++            } catch (e: Exception) {
++                Log.e("NudgeReceiver", "Nudge failed", e)
++            } finally {
++                pending.finish()
++            }
+         }
+     }
+ 
+diff --git a/supabase/functions/nudge/index.ts b/supabase/functions/nudge/index.ts
+new file mode 100644
+index 0000000..18a114e
+--- /dev/null
++++ b/supabase/functions/nudge/index.ts
+@@ -0,0 +1,57 @@
++const MODEL = Deno.env.get("GROQ_MODEL") ?? "openai/gpt-oss-20b";
++const STYLES = ["motivational", "caring", "playful tease", "honest truth", "hype", "gentle reminder"];
++
++const clean = (v: unknown, max: number): string[] =>
++  Array.isArray(v) ? v.slice(0, max).map((x) => String(x).slice(0, 100)) : [];
++
++Deno.serve(async (req) => {
++  const token = Deno.env.get("APP_TOKEN");
++  if (req.method !== "POST" || !token || req.headers.get("x-app-token") !== token) {
++    return new Response("Unauthorized", { status: 401 });
++  }
++
++  const input = await req.json().catch(() => null);
++  if (!input) return new Response("Bad request", { status: 400 });
++
++  const name = String(input.name ?? "friend").slice(0, 40);
++  const habits = clean(input.habits, 10);
++  const done = clean(input.done, 10);
++  const recent = clean(input.recent, 15);
++  const style = STYLES[Math.floor(Math.random() * STYLES.length)];
++
++  const res = await fetch("https://api.groq.com/openai/v1/chat/completions", {
++    method: "POST",
++    headers: {
++      "Content-Type": "application/json",
++      Authorization: `Bearer ${Deno.env.get("GROQ_API_KEY")}`,
++    },
++    signal: AbortSignal.timeout(4000),
++    body: JSON.stringify({
++      model: MODEL,
++      reasoning_effort: "low",
++      max_completion_tokens: 300,
++      temperature: 1,
++      messages: [
++        {
++          role: "system",
++          content: "You are the user's future self. Write one evening nudge, max 12 words. " +
++            "No emojis, hashtags or quotes. Sound human. Never repeat or closely rephrase a previous line.",
++        },
++        {
++          role: "user",
++          content: JSON.stringify({ name, style, habits, doneToday: done, previousLines: recent }),
++        },
++      ],
++    }),
++  });
++
++  if (!res.ok) {
++    console.error("Groq", res.status, await res.text());
++    return new Response("Upstream error", { status: 502 });
++  }
++
++  const data = await res.json();
++  const message = data.choices?.[0]?.message?.content?.trim();
++  if (!message) return new Response("Empty reply", { status: 502 });
++  return Response.json({ message });
++});

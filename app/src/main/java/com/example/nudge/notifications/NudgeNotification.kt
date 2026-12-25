@@ -8,6 +8,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.os.Build
+import android.util.Log
 import androidx.core.app.NotificationCompat
 import com.example.nudge.MainActivity
 import com.example.nudge.data.UserPreferences
@@ -20,15 +21,17 @@ import java.util.Calendar
 
 class NudgeReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
-        val prefs = UserPreferences(context)
+        val pending = goAsync()
         CoroutineScope(Dispatchers.IO).launch {
-            val name = prefs.name.first()
-            val habitsStr = prefs.habits.first()
-            val sleepTime = prefs.sleepTime.first()
-            val habits = habitsStr.split(",").filter { it.isNotBlank() }
-            val message = getAIMessage(name, habits)
-            showNotification(context, message)
-            scheduleNudge(context, sleepTime)
+            try {
+                // Schedule tomorrow first, so a failure below never breaks the chain
+                scheduleNudge(context, UserPreferences(context).sleepTime.first())
+                showNotification(context, buildNudgeMessage(context))
+            } catch (e: Exception) {
+                Log.e("NudgeReceiver", "Nudge failed", e)
+            } finally {
+                pending.finish()
+            }
         }
     }
 
