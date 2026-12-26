@@ -16,6 +16,8 @@ import java.time.LocalDate
 
 private const val TAG = "NudgeMessage"
 private const val HISTORY_SIZE = 15
+private const val SAVED_TARGET = 7
+private val lock = Any()
 
 private val BACKUP_LINES = listOf(
     "One small win before bed. Which one is it?",
@@ -45,31 +47,90 @@ private val BACKUP_LINES = listOf(
     "Half done still beats not started."
 )
 
-suspend fun buildNudgeMessage(context: Context): String = withContext(Dispatchers.IO) {
-    val store = context.getSharedPreferences("nudge_history", Context.MODE_PRIVATE)
-    val recent = JSONArray(store.getString("recent", "[]"))
-    val used = (0 until recent.length()).map { recent.getString(it) }
+private fun store(context: Context) =
+    context.getSharedPreferences("nudge_history", Context.MODE_PRIVATE)
 
-    val ai = try {
-        fetchAiLine(context, used)
+private fun readList(context: Context, key: String): List<String> {
+    val array = JSONArray(store(context).getString(key, "[]"))
+    return (0 until array.length()).map { array.getString(it) }
+}
+
+private fun writeList(context: Context, key: String, list: List<String>) {
+    store(context).edit().putString(key, JSONArray(list).toString()).apply()
+}
+
+private suspend fun tryAiLine(context: Context, used: List<String>, includeToday: Boolean): String? =
+    try {
+        fetchAiLine(context, used, includeToday)?.takeIf { it.isNotBlank() && it !in used }
     } catch (e: Exception) {
         Log.e(TAG, "AI request failed", e)
         null
     }
 
-    val message = ai?.takeIf { it.isNotBlank() && it !in used }
-        ?: BACKUP_LINES.filter { it !in used }.random()
-    Log.d(TAG, if (message == ai) "source=ai" else "source=backup")
-
-    val updated = JSONArray((used + message).takeLast(HISTORY_SIZE))
-    store.edit().putString("recent", updated.toString()).apply()
-    message
+// Saved lines are dropped when the name or habits change
+private suspend fun clearIfProfileChanged(context: Context) {
+    val prefs = UserPreferences(context)
+    val profile = prefs.name.first() + "|" + prefs.habits.first()
+    synchronized(lock) {
+        if (store(context).getString("profile", "") != profile) {
+            store(context).edit().putString("profile", profile).remove("saved").apply()
+        }
+    }
 }
 
-private suspend fun fetchAiLine(context: Context, used: List<String>): String? {
+// Fresh AI line, then a saved AI line, then a written backup
+suspend fun buildNudgeMessage(context: Context): String = withContext(Dispatchers.IO) {
+    clearIfProfileChanged(context)
+    val fresh = tryAiLine(context, readList(context, "recent"), includeToday = true)
+
+    synchronized(lock) {
+        val used = readList(context, "recent")
+        val saved = readList(context, "saved").filter { it !in used }.toMutableList()
+        val source: String
+        val message: String
+        if (fresh != null) {
+            source = "ai"
+            message = fresh
+        } else if (saved.isNotEmpty()) {
+            source = "saved-ai"
+            message = saved.removeAt(0)
+        } else {
+            source = "backup"
+            message = BACKUP_LINES.filter { it !in used }.random()
+        }
+        Log.d(TAG, "source=$source savedLeft=${saved.size}")
+        writeList(context, "saved", saved)
+        writeList(context, "recent", (used + message).takeLast(HISTORY_SIZE))
+        message
+    }
+}
+
+// Returns false if it could not fill the queue, so the caller can retry
+suspend fun fillSavedLines(context: Context): Boolean = withContext(Dispatchers.IO) {
+    if (UserPreferences(context).name.first().isBlank()) return@withContext true
+    clearIfProfileChanged(context)
+
+    var attempts = 0
+    while (readList(context, "saved").size < SAVED_TARGET && attempts < SAVED_TARGET) {
+        attempts++
+        val used = readList(context, "recent") + readList(context, "saved")
+        val line = tryAiLine(context, used.takeLast(HISTORY_SIZE), includeToday = false)
+            ?: return@withContext false
+        synchronized(lock) {
+            val saved = readList(context, "saved")
+            if (line !in saved) writeList(context, "saved", saved + line)
+        }
+    }
+    Log.d(TAG, "savedLines=${readList(context, "saved").size}")
+    true
+}
+
+private suspend fun fetchAiLine(context: Context, used: List<String>, includeToday: Boolean): String? {
     val prefs = UserPreferences(context)
     val habits = prefs.habits.first().split(",").filter { it.isNotBlank() }
-    val today = NudgeDatabase.get(context).checkInDao().getByDate(LocalDate.now().toString())
+    val today = if (includeToday) {
+        NudgeDatabase.get(context).checkInDao().getByDate(LocalDate.now().toString())
+    } else null
     val done = today?.let { JSONArray(it.done) } ?: JSONArray()
 
     val body = JSONObject()

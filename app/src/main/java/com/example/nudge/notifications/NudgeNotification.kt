@@ -27,6 +27,7 @@ class NudgeReceiver : BroadcastReceiver() {
                 // Schedule tomorrow first, so a failure below never breaks the chain
                 scheduleNudge(context, UserPreferences(context).sleepTime.first())
                 showNotification(context, buildNudgeMessage(context))
+                refillNudges(context)
             } catch (e: Exception) {
                 Log.e("NudgeReceiver", "Nudge failed", e)
             } finally {

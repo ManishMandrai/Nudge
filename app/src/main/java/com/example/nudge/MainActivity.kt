@@ -17,6 +17,7 @@ import com.example.nudge.data.NudgeDatabase
 import com.example.nudge.data.UserPreferences
 import com.example.nudge.notifications.NudgeReceiver
 import com.example.nudge.notifications.scheduleNudge
+import com.example.nudge.notifications.refillNudges
 import com.example.nudge.ui.*
 import com.example.nudge.ui.theme.NudgeTheme
 import kotlinx.coroutines.flow.first
@@ -27,6 +28,7 @@ import java.time.LocalDate
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        refillNudges(this)
 
         // Request notification permission on Android 13+
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -94,6 +96,7 @@ class MainActivity : ComponentActivity() {
                                     sleepTime = s
                                     habits = h
                                     scheduleNudge(this@MainActivity, s)
+                                    refillNudges(this@MainActivity)
                                     screen = "home"
                                     currentTab = "home"
                                 }
@@ -159,6 +162,7 @@ class MainActivity : ComponentActivity() {
                                         sleepTime = s
                                         habits = h
                                         scheduleNudge(this@MainActivity, s)
+                                        refillNudges(this@MainActivity)
                                         screen = "home"
                                         currentTab = "home"
                                     }

@@ -209,6 +209,12 @@ fun HomeScreen(
                     )
                 }
             }
+            androidx.compose.material3.TextButton(
+                onClick = onTestNotification,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text("Test notification", color = NudgeColors.Accent)
+            }
         }
     }
 }
