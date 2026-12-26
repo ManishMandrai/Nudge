@@ -25,6 +25,8 @@ class NudgeReceiver : BroadcastReceiver() {
         CoroutineScope(Dispatchers.IO).launch {
             try {
                 // Schedule tomorrow first, so a failure below never breaks the chain
+                context.getSharedPreferences("nudge_alarm", Context.MODE_PRIVATE)
+                    .edit().putLong("fired_at", System.currentTimeMillis()).apply()
                 scheduleNudge(context, UserPreferences(context).sleepTime.first())
                 showNotification(context, buildNudgeMessage(context))
                 refillNudges(context)
@@ -84,6 +86,15 @@ fun scheduleNudge(context: Context, sleepTime: String) {
         if (before(Calendar.getInstance())) add(Calendar.DAY_OF_YEAR, 1)
     }
 
+    // If today's alarm is late and has not fired yet, keep it instead of jumping to tomorrow
+    val store = context.getSharedPreferences("nudge_alarm", Context.MODE_PRIVATE)
+    val now = System.currentTimeMillis()
+    val pendingAt = store.getLong("next_at", 0L)
+    val overdue = pendingAt in (now - 2 * 60 * 60 * 1000L)..now &&
+            store.getLong("fired_at", 0L) < pendingAt
+    val triggerAt = if (overdue) pendingAt else calendar.timeInMillis
+    store.edit().putLong("next_at", triggerAt).apply()
+
     val intent = Intent(context, NudgeReceiver::class.java)
     val pendingIntent = PendingIntent.getBroadcast(
         context, 0, intent,
@@ -96,21 +107,21 @@ fun scheduleNudge(context: Context, sleepTime: String) {
         if (alarmManager.canScheduleExactAlarms()) {
             alarmManager.setExactAndAllowWhileIdle(
                 AlarmManager.RTC_WAKEUP,
-                calendar.timeInMillis,
+                triggerAt,
                 pendingIntent
             )
         } else {
             // Fallback to inexact alarm
             alarmManager.setAndAllowWhileIdle(
                 AlarmManager.RTC_WAKEUP,
-                calendar.timeInMillis,
+                triggerAt,
                 pendingIntent
             )
         }
     } else {
         alarmManager.setExactAndAllowWhileIdle(
             AlarmManager.RTC_WAKEUP,
-            calendar.timeInMillis,
+            triggerAt,
             pendingIntent
         )
     }

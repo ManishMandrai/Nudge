@@ -25,10 +25,13 @@ import java.time.format.DateTimeFormatter
 @Composable
 fun CheckInScreen(
     habits: List<String>,
+    initialDone: List<String>,
     onSave: (done: List<String>) -> Unit,
     onBack: () -> Unit
 ) {
-    val checked = remember { mutableStateMapOf<String, Boolean>() }
+    val checked = remember {
+        mutableStateMapOf<String, Boolean>().apply { initialDone.forEach { put(it, true) } }
+    }
     val dateFormatted = LocalDate.now()
         .format(DateTimeFormatter.ofPattern("EEEE, d MMMM"))
     val doneCount = habits.count { checked[it] == true }

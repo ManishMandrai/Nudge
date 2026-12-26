@@ -38,7 +38,7 @@ fun HistoryScreen(
 
     // Build last 30 days
     val last30Days = remember {
-        (0 until 30).map { LocalDate.now().plusDays(it.toLong()) }
+        (0 until 30).map { LocalDate.now().minusDays(it.toLong()) }
     }
 
     val checkInMap = remember(checkIns) {

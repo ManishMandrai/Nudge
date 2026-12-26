@@ -11,13 +11,18 @@ import kotlinx.coroutines.launch
 
 class BootReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
-        if (intent.action == Intent.ACTION_BOOT_COMPLETED) {
-            CoroutineScope(Dispatchers.IO).launch {
-                val prefs = UserPreferences(context)
-                val sleepTime = prefs.sleepTime.first()
-                if (sleepTime.isNotEmpty()) {
-                    scheduleNudge(context, sleepTime)
-                }
+        if (intent.action != Intent.ACTION_BOOT_COMPLETED &&
+            intent.action != Intent.ACTION_MY_PACKAGE_REPLACED
+        ) return
+
+        val pending = goAsync()
+        CoroutineScope(Dispatchers.IO).launch {
+            try {
+                val sleepTime = UserPreferences(context).sleepTime.first()
+                if (sleepTime.isNotEmpty()) scheduleNudge(context, sleepTime)
+                refillNudges(context)
+            } finally {
+                pending.finish()
             }
         }
     }

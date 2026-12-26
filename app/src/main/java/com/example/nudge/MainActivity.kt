@@ -44,6 +44,12 @@ class MainActivity : ComponentActivity() {
         val prefs = UserPreferences(this)
         val db = NudgeDatabase.get(this)
 
+        // Force stop and reinstall cancel alarms, so set it again on every open
+        lifecycleScope.launch {
+            val savedTime = prefs.sleepTime.first()
+            if (savedTime.isNotEmpty()) scheduleNudge(this@MainActivity, savedTime)
+        }
+
         setContent {
             NudgeTheme {
                 var screen by remember { mutableStateOf("loading") }
@@ -66,7 +72,7 @@ class MainActivity : ComponentActivity() {
                         screen = "onboarding"
                     }
 
-                    db.checkInDao().getLast21().collect {
+                    db.checkInDao().getAll().collect {
                         checkIns = it
                     }
                 }
@@ -123,6 +129,12 @@ class MainActivity : ComponentActivity() {
 
                             "checkin" -> CheckInScreen(
                                 habits = habits,
+                                initialDone = checkIns
+                                    .firstOrNull { it.date == LocalDate.now().toString() }
+                                    ?.let { today ->
+                                        val arr = JSONArray(today.done)
+                                        (0 until arr.length()).map { arr.getString(it) }
+                                    } ?: emptyList(),
                                 onSave = { done ->
                                     lifecycleScope.launch {
                                         val today = LocalDate.now().toString()

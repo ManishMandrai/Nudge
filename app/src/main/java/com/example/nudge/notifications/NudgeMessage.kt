@@ -6,6 +6,7 @@ import com.example.nudge.BuildConfig
 import com.example.nudge.data.NudgeDatabase
 import com.example.nudge.data.UserPreferences
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -15,8 +16,9 @@ import java.net.URL
 import java.time.LocalDate
 
 private const val TAG = "NudgeMessage"
-private const val HISTORY_SIZE = 15
-private const val SAVED_TARGET = 7
+private const val SENT_TO_AI = 15
+private const val SAVED_TARGET = 30
+private const val MAX_CALLS = 45
 private val lock = Any()
 
 private val BACKUP_LINES = listOf(
@@ -61,11 +63,18 @@ private fun writeList(context: Context, key: String, list: List<String>) {
 
 private suspend fun tryAiLine(context: Context, used: List<String>, includeToday: Boolean): String? =
     try {
-        fetchAiLine(context, used, includeToday)?.takeIf { it.isNotBlank() && it !in used }
+        fetchAiLine(context, used.takeLast(SENT_TO_AI), includeToday)?.takeIf { it.isNotBlank() }
     } catch (e: Exception) {
         Log.e(TAG, "AI request failed", e)
         null
     }
+
+// Every line ever shown. "recent" is the old key from earlier versions
+private fun history(context: Context): List<String> =
+    readList(context, if (store(context).contains("history")) "history" else "recent")
+
+// Ignores case, spaces and punctuation when comparing lines
+private fun key(line: String) = line.lowercase().filter { it.isLetterOrDigit() }
 
 // Saved lines are dropped when the name or habits change
 private suspend fun clearIfProfileChanged(context: Context) {
@@ -78,48 +87,52 @@ private suspend fun clearIfProfileChanged(context: Context) {
     }
 }
 
-// Fresh AI line, then a saved AI line, then a written backup
+// Fresh AI line, then a saved AI line, then a written backup. Never repeats a line
 suspend fun buildNudgeMessage(context: Context): String = withContext(Dispatchers.IO) {
     clearIfProfileChanged(context)
-    val fresh = tryAiLine(context, readList(context, "recent"), includeToday = true)
+    val fresh = tryAiLine(context, history(context), includeToday = true)
 
     synchronized(lock) {
-        val used = readList(context, "recent")
-        val saved = readList(context, "saved").filter { it !in used }.toMutableList()
+        val shown = history(context)
+        val used = shown.map { key(it) }.toSet()
+        val saved = readList(context, "saved").filter { key(it) !in used }.toMutableList()
         val source: String
         val message: String
-        if (fresh != null) {
+        if (fresh != null && key(fresh) !in used) {
             source = "ai"
             message = fresh
+            saved.removeAll { key(it) == key(fresh) }
         } else if (saved.isNotEmpty()) {
             source = "saved-ai"
             message = saved.removeAt(0)
         } else {
             source = "backup"
-            message = BACKUP_LINES.filter { it !in used }.random()
+            message = BACKUP_LINES.filter { key(it) !in used }.randomOrNull()
+                ?: "Day ${shown.size + 1}. One small win before bed."
         }
         Log.d(TAG, "source=$source savedLeft=${saved.size}")
         writeList(context, "saved", saved)
-        writeList(context, "recent", (used + message).takeLast(HISTORY_SIZE))
+        writeList(context, "history", shown + message)
         message
     }
 }
 
-// Returns false if it could not fill the queue, so the caller can retry
+// Returns false if a request failed, so the caller can retry later
 suspend fun fillSavedLines(context: Context): Boolean = withContext(Dispatchers.IO) {
     if (UserPreferences(context).name.first().isBlank()) return@withContext true
     clearIfProfileChanged(context)
 
-    var attempts = 0
-    while (readList(context, "saved").size < SAVED_TARGET && attempts < SAVED_TARGET) {
-        attempts++
-        val used = readList(context, "recent") + readList(context, "saved")
-        val line = tryAiLine(context, used.takeLast(HISTORY_SIZE), includeToday = false)
+    var calls = 0
+    while (readList(context, "saved").size < SAVED_TARGET && calls < MAX_CALLS) {
+        calls++
+        val line = tryAiLine(context, history(context) + readList(context, "saved"), includeToday = false)
             ?: return@withContext false
         synchronized(lock) {
             val saved = readList(context, "saved")
-            if (line !in saved) writeList(context, "saved", saved + line)
+            val used = (history(context) + saved).map { key(it) }
+            if (key(line) !in used) writeList(context, "saved", saved + line)
         }
+        delay(3000) // stay under the Groq free rate limit
     }
     Log.d(TAG, "savedLines=${readList(context, "saved").size}")
     true

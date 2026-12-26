@@ -15,8 +15,8 @@ data class CheckIn(
 // DAO - database operations
 @Dao
 interface CheckInDao {
-    @Query("SELECT * FROM checkins ORDER BY date DESC LIMIT 21")
-    fun getLast21(): Flow<List<CheckIn>>
+    @Query("SELECT * FROM checkins ORDER BY date DESC")
+    fun getAll(): Flow<List<CheckIn>>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun save(checkIn: CheckIn)

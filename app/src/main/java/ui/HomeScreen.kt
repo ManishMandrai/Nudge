@@ -35,6 +35,7 @@ fun HomeScreen(
     val checkedInToday = todayCheckIn != null
 
     val streak = calculateStreak(checkIns)
+    val best = calculateBestStreak(checkIns)
 
     val dateFormatted = LocalDate.now()
         .format(DateTimeFormatter.ofPattern("EEEE, d MMMM"))
@@ -123,7 +124,7 @@ fun HomeScreen(
                         )
                         Spacer(modifier = Modifier.height(4.dp))
                         Text(
-                            "$streak days",
+                            "$best days",
                             fontSize = 16.sp,
                             fontWeight = FontWeight.Medium,
                             color = NudgeColors.TextPrimary
@@ -220,15 +221,28 @@ fun HomeScreen(
 }
 
 fun calculateStreak(checkIns: List<CheckIn>): Int {
-    if (checkIns.isEmpty()) return 0
-    var streak = 0
-    var date = LocalDate.now()
     val dates = checkIns.map { LocalDate.parse(it.date) }.toSet()
-    while (dates.contains(date)) {
+    // Before today's check-in, the streak still counts up to yesterday
+    var date = LocalDate.now()
+    if (date !in dates) date = date.minusDays(1)
+    var streak = 0
+    while (date in dates) {
         streak++
         date = date.minusDays(1)
     }
     return streak
+}
+
+fun calculateBestStreak(checkIns: List<CheckIn>): Int {
+    var best = 0
+    var run = 0
+    var previous: LocalDate? = null
+    for (date in checkIns.map { LocalDate.parse(it.date) }.sorted()) {
+        run = if (previous?.plusDays(1) == date) run + 1 else 1
+        best = maxOf(best, run)
+        previous = date
+    }
+    return best
 }
 
 fun calculateNudgeTime(sleepTime: String): String {
